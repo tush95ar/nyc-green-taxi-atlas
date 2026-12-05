@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Green Taxi Atlas</title>
+  <meta name="description" content="Cross-functional, multi-page NYC Green Taxi dashboard (2017–2020) built on TLC trip records.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="css/app.css">
+  <script>
+    // Apply a saved theme before first paint.
+    try { const t = localStorage.getItem('gta-theme'); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
+  </script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <div class="app">
+    <aside class="side" aria-label="Pages">
+      <div class="brand">
+        <svg viewBox="0 0 32 32" width="28" height="28" aria-hidden="true"><rect x="2" y="2" width="28" height="28" rx="8" fill="var(--accent)"/><path d="M9 20h14l-2-6H11z" fill="none" stroke="var(--on-accent)" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="21.5" r="1.8" fill="var(--on-accent)"/><circle cx="20" cy="21.5" r="1.8" fill="var(--on-accent)"/></svg>
+        <div><strong>Green Taxi Atlas</strong><span>NYC TLC · 2017–2020</span></div>
+      </div>
+      <nav id="nav"></nav>
+      <div class="side-foot">
+        <label class="lens-label" for="lens">Lens</label>
+        <select id="lens" aria-label="Audience lens">
+          <option value="exec">Executive</option>
+          <option value="ops">Operations</option>
+          <option value="fin">Finance</option>
+          <option value="policy">Policy / Planning</option>
+        </select>
+        <button id="theme" class="ghost" type="button" aria-label="Toggle light or dark theme">◐ Theme</button>
+      </div>
+    </aside>
+
+    <div class="mainwrap">
+      <header class="topbar">
+        <div class="filters" id="filters" role="group" aria-label="Global filters"></div>
+        <div class="crumbs-row">
+          <nav class="crumbs" id="crumbs" aria-label="Drill path"></nav>
+          <div class="crumb-actions">
+            <span id="compareChip"></span>
+            <button class="ghost sm" id="share" type="button" title="Copy a link to this exact view">🔗 Share view</button>
+            <button class="ghost sm" id="clear" type="button">Clear all</button>
+          </div>
+        </div>
+      </header>
+      <main id="main" tabindex="-1">
+        <div id="loader" class="loader">
+          <div class="spinner"></div>
+          <p id="loadMsg">Starting DuckDB…</p>
+          <div class="bar"><i id="loadBar"></i></div>
+        </div>
+        <div id="page"></div>
+      </main>
+      <footer class="foot" id="foot"></footer>
+    </div>
+  </div>
+  <div id="tip" class="tip" role="tooltip" hidden></div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/topojson-client@3.1.0/dist/topojson-client.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

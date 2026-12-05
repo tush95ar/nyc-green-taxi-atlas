@@ -1,0 +1,8 @@
+# Raw trip CSVs (~2.8 GB) exceed GitHub's 100 MB file limit — download from NYC TLC
+taxi_trips/
+# Local build artefacts
+.venv/
+pipeline/work/
+__pycache__/
+.DS_Store
+.claude/
