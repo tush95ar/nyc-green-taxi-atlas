@@ -6,6 +6,12 @@ A cross-functional, multi-page, interconnected dashboard over **27.4M cleaned NY
 
 **https://tush95ar.github.io/nyc-green-taxi-atlas/** (GitHub Pages)
 
+[![Executive Overview: KPI tiles, auto-generated insights and a pickup choropleth over live map tiles](docs/overview.jpg)](https://tush95ar.github.io/nyc-green-taxi-atlas/)
+
+| Geography & Mobility | Time & Demand |
+|---|---|
+| [![Zone map with East Harlem North selected](docs/geo.jpg)](https://tush95ar.github.io/nyc-green-taxi-atlas/dashboard/#/geo?zone=74&boro=1) | [![Daily trend with 7-day average and hour × weekday heatmap](docs/time.jpg)](https://tush95ar.github.io/nyc-green-taxi-atlas/dashboard/#/time) |
+
 ## Run it locally
 
 ```bash
