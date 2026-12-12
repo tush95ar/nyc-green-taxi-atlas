@@ -2,15 +2,15 @@
 import { q } from '../db.js';
 import { state, setState, where, fmt, esc, ZONE, ZONES, BOROS } from '../state.js';
 import { card, setIgnored, table, $, downloadCSV } from '../ui.js';
-import { chart, axis, css, barStyle, empty, seqRamp } from '../charts.js';
+import { chart, axis, css, barStyle, empty, seqRamp, isDark } from '../charts.js';
 import { zoneMap } from '../map.js';
 import { METRICS, zoneValues, metricFor, MIN_N } from '../metrics.js';
-import { onZoneClick, compareStrip, metricPicker, wireMetricPicker } from './common.js';
+import { onZoneClick, compareStrip, metricPicker, wireMetricPicker, cmpZone } from './common.js';
 
 let mapApi = null, hourData = null, hourKey = '', playing = null, hour = -1, flowN = 40, flowDir = 'out', zoneRows = [];
 
 export default {
-  id: 'geo', title: 'Geography & Mobility',
+  id: 'geo', title: 'Geography & Mobility', tables: ['cube_main', 'cube_dow', 'cube_od'],
   async render(root) {
     hour = -1; if (playing) { clearInterval(playing); playing = null; }
     root.innerHTML = `
@@ -84,7 +84,7 @@ export default {
     }
     setIgnored('gMap', [...ign, ...wd.ign]);
     this.paintHour();
-    mapApi.setSelected(state.zone, state.cz);
+    mapApi.setSelected(state.zone, cmpZone());
   },
 
   paintHour() {
@@ -100,7 +100,7 @@ export default {
       hourData.filter(r => r.hr === hour).forEach(r => { v[r.pu] = r.n; });
       mapApi.setValues(v, { label: `Pickups at ${out.textContent}`, format: x => fmt.n(x), domain: hourData.map(r => r.n) });
     }
-    mapApi.setSelected(state.zone, state.cz);
+    mapApi.setSelected(state.zone, cmpZone());
   },
 
   async flows(alive) {
@@ -124,16 +124,20 @@ export default {
     if (!rows.length) return empty(el);
     const B = [1, 2, 3, 4, 5, 6].filter(b => rows.some(r => r.pb === b || r.db === b));
     const tot = {}; rows.forEach(r => { tot[r.pb] = (tot[r.pb] || 0) + r.n; });
-    const data = rows.filter(r => B.includes(r.pb) && B.includes(r.db)).map(r => [B.indexOf(r.db), B.indexOf(r.pb), r.n / tot[r.pb], r.n]);
+    const raw = rows.filter(r => B.includes(r.pb) && B.includes(r.db)).map(r => [B.indexOf(r.db), B.indexOf(r.pb), r.n / tot[r.pb], r.n]);
+    const vmax = Math.max(...raw.map(d => d[2]));
+    // Labels flip to a light ink on the darker half of the ramp (light mode) so they stay readable.
+    const darkCell = v => (isDark() ? v / vmax < 0.45 : v / vmax > 0.5);
+    const data = raw.map(d => ({ value: d, label: { color: darkCell(d[2]) ? '#ffffff' : '#0b0b0b', textBorderWidth: 0 } }));
     chart(el, {
       legend: false, grid: { left: 8, right: 16, top: 30, bottom: 50, containLabel: true },
-      xAxis: axis({ type: 'category', data: B.map(b => BOROS[b]), name: 'Drop-off borough', nameLocation: 'middle', nameGap: 28, splitArea: { show: false } }),
-      yAxis: axis({ type: 'category', data: B.map(b => BOROS[b]), inverse: true, name: 'Pickup', nameLocation: 'end' }),
-      visualMap: { min: 0, max: Math.max(...data.map(d => d[2])), dimension: 2, show: false, inRange: { color: seqRamp() } },
-      tooltip: { formatter: p => `${B.map(b => BOROS[b])[p.data[1]]} → ${B.map(b => BOROS[b])[p.data[0]]}<br><b>${fmt.pct(p.data[2])}</b> of pickups (${fmt.int(p.data[3])} trips)` },
-      series: [{ type: 'heatmap', data, label: { show: true, formatter: p => p.data[2] >= 0.005 ? fmt.pct(p.data[2], 0) : '', color: css('--text'), fontSize: 11, textBorderColor: css('--surface'), textBorderWidth: 2 },
+      xAxis: axis({ type: 'category', data: B.map(b => BOROS[b]), name: 'Drop-off borough →', nameLocation: 'middle', nameGap: 28, splitArea: { show: false }, axisLabel: { interval: 0, fontSize: 10 } }),
+      yAxis: axis({ type: 'category', data: B.map(b => BOROS[b]), inverse: true, name: 'Pickup borough ↓', nameLocation: 'start', nameGap: 10, axisLabel: { interval: 0 } }),
+      visualMap: { min: 0, max: vmax, dimension: 2, show: false, inRange: { color: seqRamp() } },
+      tooltip: { formatter: p => `${B.map(b => BOROS[b])[p.value[1]]} → ${B.map(b => BOROS[b])[p.value[0]]}<br><b>${fmt.pct(p.value[2])}</b> of pickups (${fmt.int(p.value[3])} trips)` },
+      series: [{ name: 'Share of pickup borough', type: 'heatmap', data, label: { show: true, formatter: p => p.value[2] >= 0.005 ? fmt.pct(p.value[2], 0) : '', fontSize: 11, fontWeight: 600 },
         itemStyle: { borderColor: css('--surface'), borderWidth: 2, borderRadius: 3 } }],
-    }, { click: p => { const b = B[p.data[1]]; setState(state.boro === b ? { boro: null, zone: null } : { boro: b, zone: null }); } });
+    }, { click: p => { const b = B[p.value[1]]; setState(state.boro === b ? { boro: null, zone: null } : { boro: b, zone: null }); } });
     setIgnored('gMatrix', [...w.ign, ...(state.boro != null || state.zone ? ['geography (shows all boroughs)'] : [])]);
   },
 

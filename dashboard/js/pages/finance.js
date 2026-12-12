@@ -3,10 +3,10 @@ import { q } from '../db.js';
 import { state, setState, where, fmt, esc, ZONE, BOROS, HB_LABEL, ymLabel, PAY_NAME } from '../state.js';
 import { card, setIgnored, $, table, downloadCSV } from '../ui.js';
 import { chart, axis, css, series, empty, barStyle } from '../charts.js';
-import { compareStrip } from './common.js';
+import { compareStrip, cmpOpts, sideNames } from './common.js';
 
 export default {
-  id: 'finance', title: 'Finance & Revenue',
+  id: 'finance', title: 'Finance & Revenue', tables: ['cube_fin', 'cube_main', 'cube_dist'],
   async render(root) {
     root.innerHTML = `
       <div class="page-head"><div><h1>Finance & Revenue</h1><p>How each fare is built, how riders pay, when trips earn the most, and how card riders tip. Cash tips are not recorded, so tip rates use card trips only.</p></div></div>
@@ -48,8 +48,8 @@ export default {
       yAxis: axis({ type: 'value', axisLabel: { formatter: v => fmt.usd(v, 0) } }),
       tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, formatter: p => { const i = p[0].dataIndex; const v = i < parts.length ? parts[i][1] : r.rev; return `${labels[i]}<br><b>${fmt.usd(v, 2)}</b> · ${fmt.pct(v / r.rev)} of total · ${fmt.usd2(v / r.n)}/trip`; } },
       series: [
-        { type: 'bar', stack: 'w', silent: true, itemStyle: { color: 'transparent' }, data: [...base, 0] },
-        { type: 'bar', stack: 'w', barWidth: '55%', label: { show: true, position: 'top', color: css('--text-2'), fontSize: 10, formatter: p => fmt.usd(p.dataIndex < parts.length ? parts[p.dataIndex][1] : r.rev, 1) },
+        { name: '_base', type: 'bar', stack: 'w', silent: true, itemStyle: { color: 'transparent' }, data: [...base, 0] },
+        { name: 'Amount', type: 'bar', stack: 'w', barWidth: '55%', label: { show: true, position: 'top', color: css('--text-2'), fontSize: 10, formatter: p => fmt.usd(p.dataIndex < parts.length ? parts[p.dataIndex][1] : r.rev, 1) },
           data: [...vals.map((v, i) => ({ value: v, itemStyle: { color: parts[i][1] < 0 ? css('--s8') : css('--s1'), borderRadius: 3 } })), { value: r.rev, itemStyle: { color: css('--accent'), borderRadius: 3 } }] },
       ],
     });
@@ -82,22 +82,30 @@ export default {
   },
 
   async byHour(alive) {
-    const w = where('main', { noWk: true });
-    const rows = await q(`SELECT hb, wk, sum(rev)/100.0 rev, sum(dist)/100.0 dist, sum(card_tip)::DOUBLE ct, sum(card_fare)::DOUBLE cf FROM cube_main ${w.sql} GROUP BY 1,2 ORDER BY 1`);
+    const o = cmpOpts();
+    // Normally weekdays vs weekends; when comparing, side A vs side B (all day types each).
+    const w = where('main', o ? {} : { noWk: true });
+    const sel = `SELECT hb, ${o ? '0' : 'wk'} AS wk, sum(rev)/100.0 rev, sum(dist)/100.0 dist, sum(card_tip)::DOUBLE ct, sum(card_fare)::DOUBLE cf FROM cube_main`;
+    const [ra, rb] = await Promise.all([
+      q(`${sel} ${w.sql} GROUP BY 1,2 ORDER BY 1`),
+      o ? q(`${sel} ${where('main', o).sql} GROUP BY 1,2 ORDER BY 1`) : null,
+    ]);
     if (!alive()) return;
+    const rows = rb ? [...ra, ...rb.map(r => ({ ...r, wk: 1 }))] : ra;
+    const names = o ? sideNames() : ['Weekdays', 'Weekends'];
     const [c1, c2] = series();
     const mk = (fn, el, fmtv, id) => {
       if (!rows.length) return empty(el);
       chart(el, {
-        legend: { data: ['Weekdays', 'Weekends'] }, grid: { left: 8, right: 16, top: 30, bottom: 8, containLabel: true },
+        legend: { data: names }, grid: { left: 8, right: 16, top: 30, bottom: 8, containLabel: true },
         xAxis: axis({ type: 'category', data: HB_LABEL }),
         yAxis: axis({ type: 'value', axisLabel: { formatter: fmtv } }),
         tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, valueFormatter: fmtv },
         series: [0, 1].map((wk, i) => ({
-          name: wk ? 'Weekends' : 'Weekdays', type: 'bar', barGap: '10%', itemStyle: { color: i ? c2 : c1, ...barStyle() },
+          name: names[wk], type: 'bar', barGap: '10%', itemStyle: { color: i ? c2 : c1, ...barStyle() },
           data: HB_LABEL.map((_, hb) => { const r = rows.find(x => x.hb === hb && x.wk === wk); return r ? fn(r) : null; }),
         })),
-      }, { click: p => setState({ hb0: p.dataIndex, hb1: p.dataIndex, wk: p.seriesIndex ? 'we' : 'wd' }) });
+      }, { click: p => setState(o ? { hb0: p.dataIndex, hb1: p.dataIndex } : { hb0: p.dataIndex, hb1: p.dataIndex, wk: p.seriesIndex ? 'we' : 'wd' }) });
       setIgnored(id, w.ign);
     };
     mk(r => r.dist ? r.rev / r.dist : null, $('#fRpmEl'), v => fmt.usd2(v), 'fRpm');

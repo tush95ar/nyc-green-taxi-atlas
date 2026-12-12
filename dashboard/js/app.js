@@ -1,9 +1,13 @@
-// App shell: boot, router, global filter bar, breadcrumb, lens, theme, share.
-import { initDB, registerZones, q } from './db.js';
-import { state, readURL, setState, hashFor, onChange, setZones, ZONES, ZONE, BOROS, HB_LABEL, PAY, TT, MIN_YM, MAX_YM, addMonths, ymLabel, activeFilterText, esc } from './state.js';
+// App shell: boot, router, global filter bar + chips, compare control, breadcrumb, lens, theme, share, zone profile.
+import { initDB, registerZones, q, need, onIdle } from './db.js';
+import {
+  state, DEFAULTS, readURL, setState, hashFor, onChange, setZones, ZONES, ZONE, BOROS, HB_LABEL, PAY, TT, MIN_YM, MAX_YM,
+  addMonths, ymLabel, activeFilterText, esc, cmpTarget, cmpLabel, periodLabel, fullPeriod,
+} from './state.js';
 import { disposeAll } from './charts.js';
 import { loadGeo, disposeMaps } from './map.js';
-import { applyLens, $ } from './ui.js';
+import { applyLens, wireCardTools, $ } from './ui.js';
+import { openProfile, closeProfile } from './profile.js';
 
 import overview from './pages/overview.js';
 import geo from './pages/geo.js';
@@ -22,14 +26,20 @@ let currentPage = null;
 if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
 window.__errs = [];
 window.addEventListener('unhandledrejection', e => { window.__errs.push(String(e.reason?.message || e.reason)); console.error(e.reason); });
+window.addEventListener('error', e => { window.__errs.push(String(e.message)); });
+
 async function boot() {
   const msg = $('#loadMsg'), bar = $('#loadBar');
   const progress = (m, p) => { msg.textContent = m; bar.style.width = Math.round(p * 100) + '%'; };
   try {
     META = await (await fetch('data/meta.json')).json();
     setZones(META.zones);
-    const [, ] = await Promise.all([initDB(progress), loadGeo()]);
+    readURL();
+    const first = PAGES.find(p => p.id === state.page) || PAGES[0];
+    await Promise.all([initDB(progress), loadGeo()]);
     await registerZones(ZONES);
+    // Only the first page's cubes are fetched up front; other pages load theirs when opened.
+    await need(first.tables, (m, f) => progress(m, 0.15 + 0.8 * f));
     progress('Ready', 1);
   } catch (e) {
     console.error(e);
@@ -37,10 +47,11 @@ async function boot() {
     return;
   }
   $('#loader').remove();
-  readURL();
   buildNav();
   buildFilters();
   wireChrome();
+  wireCardTools($('#page'));
+  onIdle(() => document.querySelectorAll('.card.busy').forEach(c => c.classList.remove('busy')));
   onChange(() => route());
   window.addEventListener('popstate', () => { readURL(); route(); });
   window.addEventListener('hashchange', () => { readURL(); route(); });
@@ -53,30 +64,35 @@ async function route(force = false) {
   const page = PAGES.find(p => p.id === state.page) || PAGES[0];
   state.page = page.id;
   syncFilters();
+  renderChips();
   renderCrumbs();
   renderFoot();
   $('#lens').value = state.lens;
   document.querySelectorAll('#nav a').forEach(a => {
     a.href = hashFor({}, a.dataset.page);
-    a.toggleAttribute('aria-current', a.dataset.page === page.id);
-    if (a.dataset.page === page.id) a.setAttribute('aria-current', 'page');
+    if (a.dataset.page === page.id) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   });
   const token = ++renderToken;
   const alive = () => token === renderToken;
   const root = $('#page');
-  // Pages that can update in place (keep their map) implement update(); otherwise full re-render.
-  if (!force && currentPage === page && page.update) {
-    await page.update(root, { alive, META });
-  } else {
+  if (state.prof && ZONE[state.prof]) openProfile(state.prof, alive); else closeProfile();
+  const switching = force || currentPage !== page || !page.update;
+  if (switching) {
     disposeAll(); disposeMaps();
     currentPage = page;
     document.title = `${page.title} · Green Taxi Atlas`;
+    root.innerHTML = '<div class="loader"><div class="spinner"></div><p>Loading this page’s data…</p></div>';
+    // cube_main is always needed: the compare strip and KPI helpers run on it from every page.
+    try { await need(['cube_main', ...page.tables]); } catch (e) { root.innerHTML = `<div class="loader"><p class="error">Could not load data: ${esc(e.message)}</p></div>`; return; }
+    if (!alive()) return;
     root.innerHTML = '';
     await page.render(root, { alive, META });
-    if (page.update) await page.update(root, { alive, META });
     window.scrollTo({ top: 0 });
   }
+  // Every card shows a quiet "updating" state until its panel has redrawn.
+  root.querySelectorAll('.card').forEach(c => c.classList.add('busy'));
   applyLens(state.lens);
+  if (page.update) await page.update(root, { alive, META });
 }
 
 // ---------- Nav ----------
@@ -86,7 +102,7 @@ function buildNav() {
 
 // ---------- Filters ----------
 function opt(v, l, sel) { return `<option value="${v}"${String(sel) === String(v) ? ' selected' : ''}>${esc(l)}</option>`; }
-function months() { const out = []; for (let ym = MIN_YM; ym <= MAX_YM; ym = addMonths(ym, 1)) out.push(ym); return out; }
+export function months() { const out = []; for (let ym = MIN_YM; ym <= MAX_YM; ym = addMonths(ym, 1)) out.push(ym); return out; }
 
 function buildFilters() {
   const el = $('#filters');
@@ -132,6 +148,21 @@ function buildFilters() {
   $('#fH1').addEventListener('change', e => setState({ hb1: Math.max(+e.target.value, state.hb0) }));
   $('#fPay').addEventListener('change', e => setState({ pay: e.target.value }));
   $('#fTT').addEventListener('change', e => setState({ tt: e.target.value }));
+
+  // Collapsible filter panel. Remembered per browser; collapsed by default on small screens.
+  let open;
+  try { open = localStorage.getItem('gta-filters'); } catch (e) {}
+  setFiltersOpen(open ? open === 'open' : innerWidth > 860);
+  $('#fToggle').addEventListener('click', () => {
+    const next = $('#filters').hidden;
+    setFiltersOpen(next);
+    try { localStorage.setItem('gta-filters', next ? 'open' : 'closed'); } catch (e) {}
+  });
+}
+function setFiltersOpen(on) {
+  $('#filters').hidden = !on;
+  $('#fToggle').setAttribute('aria-expanded', on);
+  document.body.classList.toggle('filters-closed', !on);
 }
 
 function syncFilters() {
@@ -145,9 +176,70 @@ function syncFilters() {
   $('#fBoro').value = state.boro ?? ''; $('#fSz').value = state.sz ?? ''; $('#fZone').value = state.zone ?? '';
   $('#fH0').value = state.hb0; $('#fH1').value = state.hb1;
   $('#fPay').value = state.pay; $('#fTT').value = state.tt;
-  const cz = $('#compareChip');
-  cz.innerHTML = state.cz ? `<span class="chip">Comparing with <b>${esc(ZONE[state.cz]?.zone)}</b><button aria-label="Stop comparing" id="czx">✕</button></span>` : '';
-  if (state.cz) $('#czx').onclick = () => setState({ cz: null });
+}
+
+// ---------- Active-filter chips (removable) ----------
+function renderChips() {
+  const chips = [];
+  if (!fullPeriod()) chips.push({ l: periodLabel(), p: { y0: MIN_YM, y1: MAX_YM } });
+  if (state.cal === 'fis') chips.push({ l: 'Fiscal calendar', p: { cal: 'cal' } });
+  if (state.boro != null && !state.zone) chips.push({ l: BOROS[state.boro], p: { boro: null } });
+  if (state.sz) chips.push({ l: state.sz, p: { sz: null } });
+  if (state.zone) chips.push({ l: ZONE[state.zone]?.zone, p: { zone: null, prof: null } });
+  if (state.hb0 !== 0 || state.hb1 !== 7) chips.push({ l: `${HB_LABEL[state.hb0].slice(0, 2)}:00–${HB_LABEL[state.hb1].slice(3)}:00`, p: { hb0: 0, hb1: 7 } });
+  if (state.wk !== 'all') chips.push({ l: state.wk === 'we' ? 'Weekends' : 'Weekdays', p: { wk: 'all' } });
+  if (state.pay !== 'all') chips.push({ l: PAY[state.pay], p: { pay: 'all' } });
+  if (state.tt !== 'all') chips.push({ l: TT[state.tt], p: { tt: 'all' } });
+  const t = cmpTarget();
+  const html = chips.map((c, i) => `<span class="chip" role="listitem">${esc(c.l)}<button data-i="${i}" aria-label="Remove filter: ${esc(c.l)}">✕</button></span>`).join('')
+    + (t ? `<span class="chip cmp" role="listitem"><span class="dot"></span>vs <b>${esc(cmpLabel())}</b><button data-cmp aria-label="Stop comparing">✕</button></span>` : '');
+  $('#chips').innerHTML = html || '<span class="chip-none">All trips · Jan 2017 – Dec 2020</span>';
+  $('#chips').querySelectorAll('button[data-i]').forEach(b => b.onclick = () => setState(chips[+b.dataset.i].p));
+  $('#chips').querySelector('button[data-cmp]')?.addEventListener('click', () => setState({ cmp: null }));
+  $('#fCount').textContent = chips.length ? `(${chips.length})` : '';
+  $('#clear').disabled = !chips.length && !t;
+}
+
+// ---------- Compare popover ----------
+function buildComparePop() {
+  const pop = $('#cmpPop');
+  const t = cmpTarget() || { kind: state.zone ? 'b' : 'z' };
+  const zonesOpt = ZONES.filter(z => z.id < 264).sort((a, b) => a.zone.localeCompare(b.zone)).map(z => opt(z.id, `${z.zone} (${z.borough})`, t.kind === 'z' ? t.id : null)).join('');
+  // Default period: the same span one year earlier, clamped to the data.
+  const len = (Math.floor(state.y1 / 100) - Math.floor(state.y0 / 100)) * 12 + (state.y1 % 100) - (state.y0 % 100);
+  let p0 = addMonths(state.y0, -12); if (p0 < MIN_YM) p0 = MIN_YM;
+  let p1 = t.kind === 'p' ? t.y1 : addMonths(p0, len);
+  if (t.kind === 'p') p0 = t.y0;
+  const mOpts = sel => months().map(m => opt(m, ymLabel(m), sel)).join('');
+  pop.innerHTML = `
+    <div class="pop-h">Compare the current view with…</div>
+    <div class="seg" id="cmpKind" role="group" aria-label="Compare with">
+      <button data-k="z">A zone</button><button data-k="b">A borough</button><button data-k="p">Another period</button>
+    </div>
+    <div class="pop-b" data-k="z"><select id="cmpZ" aria-label="Zone to compare with">${zonesOpt}</select><p class="sub">Tip: Shift-click any zone on a map to compare with it.</p></div>
+    <div class="pop-b" data-k="b"><select id="cmpB" aria-label="Borough to compare with">${[1, 2, 3, 4, 5, 6].map(b => opt(b, BOROS[b], t.kind === 'b' ? t.id : (state.boro === 1 ? 2 : 1))).join('')}</select><p class="sub">The current geography (${esc(state.zone ? ZONE[state.zone].zone : state.boro != null ? BOROS[state.boro] : 'all NYC')}) vs this borough, same period and filters.</p></div>
+    <div class="pop-b" data-k="p"><div class="row"><select id="cmpP0" aria-label="Compare period from">${mOpts(p0)}</select><select id="cmpP1" aria-label="Compare period to">${mOpts(Math.min(p1, MAX_YM))}</select></div><p class="sub">The current period (${esc(periodLabel())}) vs this one, same geography and filters.</p></div>
+    <div class="pop-f"><button class="ghost sm" id="cmpOff" type="button" ${state.cmp ? '' : 'disabled'}>Stop comparing</button><button class="primary sm" id="cmpGo" type="button">Compare</button></div>`;
+  let kind = t.kind;
+  const show = () => {
+    pop.querySelectorAll('#cmpKind button').forEach(b => b.setAttribute('aria-pressed', b.dataset.k === kind));
+    pop.querySelectorAll('.pop-b').forEach(b => { b.hidden = b.dataset.k !== kind; });
+  };
+  pop.querySelectorAll('#cmpKind button').forEach(b => b.onclick = () => { kind = b.dataset.k; show(); });
+  show();
+  $('#cmpGo').onclick = () => {
+    const v = kind === 'z' ? 'z' + $('#cmpZ').value : kind === 'b' ? 'b' + $('#cmpB').value : `p${$('#cmpP0').value}-${$('#cmpP1').value}`;
+    toggleCompare(false);
+    setState({ cmp: v });
+  };
+  $('#cmpOff').onclick = () => { toggleCompare(false); setState({ cmp: null }); };
+}
+function toggleCompare(on) {
+  const pop = $('#cmpPop');
+  if (on) buildComparePop();
+  pop.hidden = !on;
+  $('#cmpBtn').setAttribute('aria-expanded', on);
+  if (on) pop.querySelector('button[aria-pressed="true"]')?.focus();
 }
 
 // ---------- Breadcrumb ----------
@@ -159,20 +251,26 @@ function renderCrumbs() {
   if (state.hb0 !== 0 || state.hb1 !== 7) parts.push({ l: `${HB_LABEL[state.hb0].slice(0, 2)}:00–${HB_LABEL[state.hb1].slice(3)}:00`, p: {} });
   $('#crumbs').innerHTML = parts.map((x, i) => `${i ? '<span class="sep">›</span>' : ''}<button data-i="${i}" ${i === parts.length - 1 ? 'aria-current="true"' : ''}>${esc(x.l)}</button>`).join('');
   $('#crumbs').querySelectorAll('button').forEach(b => b.onclick = () => setState(parts[+b.dataset.i].p));
+  $('#profBtnWrap').innerHTML = state.zone && state.prof !== state.zone
+    ? `<button class="ghost sm" id="profBtn" type="button">ⓘ Open ${esc(ZONE[state.zone].zone)} profile</button>` : '';
+  $('#profBtn')?.addEventListener('click', () => setState({ prof: state.zone }));
 }
 
 function renderFoot() {
   $('#foot').innerHTML = `<b>Source:</b> NYC TLC Green Taxi (LPEP) trip records 2017–2020 · ${(META.total_clean / 1e6).toFixed(2)}M clean trips of ${(META.total_raw / 1e6).toFixed(2)}M raw ·
-    Zones: TLC taxi zones · Calendar: 4-5-4 retail · Basemaps: Esri World Gray Canvas &amp; Imagery, © OpenStreetMap contributors.<br><b>Active filters:</b> ${esc(activeFilterText())}`;
+    Zones: TLC taxi zones · Calendar: 4-5-4 retail · Weather: NOAA GHCN-Daily, Central Park · Basemaps: Esri World Gray Canvas &amp; Imagery, © OpenStreetMap contributors.<br><b>Active filters:</b> ${esc(activeFilterText())}${state.cmp ? ` · <b>Comparing with:</b> ${esc(cmpLabel())}` : ''}`;
 }
 
 // ---------- Chrome ----------
 function wireChrome() {
   $('#lens').addEventListener('change', e => setState({ lens: e.target.value, metric: null }));
-  $('#clear').addEventListener('click', () => setState({ y0: MIN_YM, y1: MAX_YM, boro: null, sz: null, zone: null, cz: null, hb0: 0, hb1: 7, wk: 'all', pay: 'all', tt: 'all' }));
+  $('#clear').addEventListener('click', () => {
+    const keep = { page: state.page, lens: state.lens, metric: state.metric, kc: state.kc };
+    setState({ ...DEFAULTS, ...keep });
+  });
   $('#share').addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText(location.href); $('#share').textContent = '✓ Link copied'; } catch (e) { prompt('Copy this link:', location.href); }
-    setTimeout(() => { $('#share').textContent = '🔗 Share view'; }, 1600);
+    try { await navigator.clipboard.writeText(location.href); $('#share').textContent = '✓ Copied'; } catch (e) { prompt('Copy this link:', location.href); }
+    setTimeout(() => { $('#share').textContent = '🔗 Share'; }, 1600);
   });
   $('#theme').addEventListener('click', () => {
     const dark = document.documentElement.dataset.theme ? document.documentElement.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
@@ -180,6 +278,12 @@ function wireChrome() {
     document.documentElement.dataset.theme = next;
     try { localStorage.setItem('gta-theme', next); } catch (e) {}
     route(true);
+  });
+  $('#cmpBtn').addEventListener('click', () => toggleCompare($('#cmpPop').hidden));
+  document.addEventListener('click', e => { if (!$('#cmpPop').hidden && !e.target.closest('.cmp-wrap')) toggleCompare(false); });
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    if (!$('#cmpPop').hidden) { toggleCompare(false); $('#cmpBtn').focus(); } else if (state.prof) setState({ prof: null });
   });
 }
 

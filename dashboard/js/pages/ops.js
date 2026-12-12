@@ -5,12 +5,12 @@ import { card, setIgnored, $ } from '../ui.js';
 import { chart, axis, css, series, empty, barStyle, seqRamp } from '../charts.js';
 import { zoneMap } from '../map.js';
 import { zoneValues, METRICS } from '../metrics.js';
-import { onZoneClick, compareStrip } from './common.js';
+import { onZoneClick, compareStrip, cmpZone, cmpOpts, sideNames } from './common.js';
 
 let mapApi = null;
 
 export default {
-  id: 'ops', title: 'Operations & Efficiency',
+  id: 'ops', title: 'Operations & Efficiency', tables: ['cube_dow', 'cube_od', 'cube_dist', 'cube_mix'],
   async render(root) {
     root.innerHTML = `
       <div class="page-head"><div><h1>Operations & Efficiency</h1><p>Traffic speed, trip length, where cars pile up or run short, airport work and how reliably meters report.</p></div></div>
@@ -51,7 +51,8 @@ export default {
       series: B.map((b, i) => ({
         name: BOROS[b], type: 'line', showSymbol: false, symbolSize: 8,
         lineStyle: { width: selB == null || selB === b ? 2.5 : 1.2, color: cols[i], opacity: selB == null || selB === b ? 1 : 0.45 }, itemStyle: { color: cols[i] },
-        endLabel: { show: true, formatter: BOROS[b], color: css('--text-2') },
+        endLabel: { show: true, formatter: BOROS[b], color: css('--text-2'), distance: 6 },
+        labelLayout: { moveOverlap: 'shiftY' },
         markArea: i === 0 && (state.hb0 !== 0 || state.hb1 !== 7) ? { silent: true, itemStyle: { color: css('--accent-soft'), opacity: 0.6 }, data: [[{ xAxis: String(state.hb0 * 3).padStart(2, '0') }, { xAxis: String(Math.min(23, state.hb1 * 3 + 2)).padStart(2, '0') }]] } : undefined,
         data: [...Array(24).keys()].map(h => { const r = rows.find(x => x.boro === b && x.hr === h); return r && r.h ? r.d / r.h : null; }),
       })),
@@ -84,7 +85,7 @@ export default {
     const { values, ign } = await zoneValues('net');
     if (!alive()) return;
     mapApi.setValues(values, { label: METRICS.net.label, format: METRICS.net.fmt, diverging: true });
-    mapApi.setSelected(state.zone, state.cz);
+    mapApi.setSelected(state.zone, cmpZone());
     setIgnored('oNet', ign);
     const arr = Object.entries(values).map(([id, v]) => ({ id: +id, v })).filter(r => ZONE[r.id]);
     arr.sort((a, b) => b.v - a.v);
@@ -103,8 +104,14 @@ export default {
 
   async hist(alive) {
     const w = where('dist');
-    const rows = await q(`SELECT k, v, sum(n)::DOUBLE n FROM cube_dist ${w.sql ? w.sql + ' AND' : 'WHERE'} k IN ('dur','dist','speed') GROUP BY 1,2 ORDER BY 1,2`);
+    const o = cmpOpts();
+    const wb = o ? where('dist', o) : null;
+    const [rows, rowsB] = await Promise.all([
+      q(`SELECT k, v, sum(n)::DOUBLE n FROM cube_dist ${w.sql ? w.sql + ' AND' : 'WHERE'} k IN ('dur','dist','speed') GROUP BY 1,2 ORDER BY 1,2`),
+      wb ? q(`SELECT k, v, sum(n)::DOUBLE n FROM cube_dist ${wb.sql ? wb.sql + ' AND' : 'WHERE'} k IN ('dur','dist','speed') GROUP BY 1,2 ORDER BY 1,2`) : null,
+    ]);
     if (!alive()) return;
+    const [nA, nB] = sideNames();
     const conf = [['dur', '#oDurEl', 'oDur', v => v >= 90 ? '90+' : String(v), 'min', 0], ['dist', '#oDistEl', 'oDist', v => v >= 30 ? '30+' : String(v), 'mi', 2], ['speed', '#oSpdEl', 'oSpd', v => v >= 60 ? '60+' : String(v), 'mph', 3]];
     const cols = series();
     for (const [k, sel, id, lab, unit, ci] of conf) {
@@ -113,13 +120,17 @@ export default {
       if (!r.length) { empty(el); continue; }
       const tot = r.reduce((s, x) => s + x.n, 0);
       let cum = 0; const med = r.find(x => (cum += x.n) >= tot / 2)?.v;
+      const rb = rowsB ? rowsB.filter(x => x.k === k) : null;
+      const totB = rb ? rb.reduce((s, x) => s + x.n, 0) : 0;
+      const ser = [{ name: rb ? nA : 'Share of trips', type: 'bar', barCategoryGap: '6%', data: r.map(x => ({ value: x.n / tot, itemStyle: { color: rb ? css('--s1') : cols[ci], borderRadius: [2, 2, 0, 0] } })) }];
+      if (rb) ser.push({ name: nB, type: 'line', step: 'middle', showSymbol: false, lineStyle: { width: 2, color: css('--s2') }, itemStyle: { color: css('--s2') }, data: r.map(x => { const y = rb.find(z => z.v === x.v); return totB && y ? y.n / totB : 0; }) });
       chart(el, {
-        legend: false, grid: { left: 8, right: 12, top: 22, bottom: 8, containLabel: true },
+        legend: rb ? { data: [nA, nB], top: 0 } : false, grid: { left: 8, right: 12, top: rb ? 44 : 22, bottom: 8, containLabel: true },
         xAxis: axis({ type: 'category', data: r.map(x => lab(x.v)), name: unit, nameLocation: 'end' }),
         yAxis: axis({ type: 'value', axisLabel: { formatter: v => fmt.pct(v, 0) } }),
-        tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, formatter: p => `${p[0].name} ${unit}<br><b>${fmt.pct(p[0].value)}</b> of trips` },
-        title: { text: `median ≈ ${med} ${unit}`, right: 0, top: 0, textStyle: { fontSize: 11, color: css('--text-2'), fontWeight: 500 } },
-        series: [{ type: 'bar', barCategoryGap: '6%', data: r.map(x => ({ value: x.n / tot, itemStyle: { color: cols[ci], borderRadius: [2, 2, 0, 0] } })) }],
+        tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, formatter: p => `${p[0].name} ${unit}` + p.map(s => `<br>${rb ? esc(s.seriesName) + ': ' : ''}<b>${fmt.pct(s.value)}</b> of trips`).join('') },
+        title: { text: `median ≈ ${med} ${unit}`, right: 0, top: rb ? 22 : 0, textStyle: { fontSize: 11, color: css('--text-2'), fontWeight: 500 } },
+        series: ser,
       });
       setIgnored(id, w.ign);
     }

@@ -4,13 +4,13 @@ import { state, setState, where, fmt, esc, ZONE, ymLabel, RATE_NAME, VENDOR_NAME
 import { card, setIgnored, $ } from '../ui.js';
 import { chart, axis, css, series, empty, barStyle } from '../charts.js';
 import { zoneMap } from '../map.js';
-import { onZoneClick, compareStrip } from './common.js';
+import { onZoneClick, compareStrip, cmpZone } from './common.js';
 
 let mapApi = null;
 const yqLabel = yq => `${Math.floor(yq / 10)} Q${yq % 10}`;
 
 export default {
-  id: 'mix', title: 'Service Mix & Policy',
+  id: 'mix', title: 'Service Mix & Policy', tables: ['cube_main', 'cube_mix', 'cube_fin'],
   async render(root) {
     root.innerHTML = `
       <div class="page-head"><div><h1>Service Mix & Policy</h1><p>Green ("boro") taxis may pick up street hails only outside the Yellow Zone (Manhattan below E 96th / W 110th St) and away from the airports. This page tracks that rule, along with street-hail vs dispatch, vendors, rate codes, passengers and the 2019 congestion surcharge.</p></div></div>
@@ -59,7 +59,7 @@ export default {
     if (!alive()) return;
     const v = {}; rows.forEach(r => { v[r.id] = r.v; });
     mapApi.setValues(v, { label: 'Street-hail pickups', format: x => fmt.n(x) });
-    mapApi.setSelected(state.zone, state.cz);
+    mapApi.setSelected(state.zone, cmpZone());
     setIgnored('mMap', w.ign);
   },
 

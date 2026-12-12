@@ -12,9 +12,9 @@ export const DOW = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 export const MIN_YM = 201701, MAX_YM = 202012;
 
-const DEFAULTS = {
-  page: 'overview', y0: MIN_YM, y1: MAX_YM, boro: null, sz: null, zone: null, cz: null,
-  hb0: 0, hb1: 7, wk: 'all', pay: 'all', tt: 'all', lens: 'exec', cal: 'cal', metric: null,
+export const DEFAULTS = {
+  page: 'overview', y0: MIN_YM, y1: MAX_YM, boro: null, sz: null, zone: null, cmp: null,
+  hb0: 0, hb1: 7, wk: 'all', pay: 'all', tt: 'all', lens: 'exec', cal: 'cal', metric: null, kc: 'auto', prof: null,
 };
 
 export const state = { ...DEFAULTS };
@@ -29,7 +29,7 @@ export function setZones(z) {
 }
 
 // ---------- URL <-> state ----------
-const NUM = ['y0', 'y1', 'boro', 'zone', 'cz', 'hb0', 'hb1'];
+const NUM = ['y0', 'y1', 'boro', 'zone', 'hb0', 'hb1', 'prof'];
 export function readURL() {
   const h = location.hash.replace(/^#\/?/, '');
   const [page, qs] = h.split('?');
@@ -41,6 +41,8 @@ export function readURL() {
     const v = p.get(k);
     state[k] = NUM.includes(k) ? (v === '' ? null : +v) : v;
   }
+  // Links shared before compare modes existed used cz=<zone id>.
+  if (p.has('cz') && !p.has('cmp') && p.get('cz')) state.cmp = 'z' + p.get('cz');
   if (state.y0 > state.y1) [state.y0, state.y1] = [state.y1, state.y0];
 }
 export function hashFor(patch = {}, page) {
@@ -99,8 +101,16 @@ export function where(cube, opts = {}) {
 
   // period
   if (!opts.noPeriod) {
-    if (cube === 'main' || cube === 'fin') { if (!periodFull || opts.shift) c.push(`${P}ym BETWEEN ${y0} AND ${y1}`); }
-    else if (cube === 'daily') { c.push(`${P}d BETWEEN DATE '${ymToDate(y0)}' AND DATE '${ymToDate(y1, true)}'`); }
+    const fis = state.cal === 'fis' && !periodFull;
+    if (cube === 'main' || cube === 'fin') {
+      if (!periodFull || opts.shift) c.push(`${P}ym BETWEEN ${y0} AND ${y1}`);
+      if (fis) ign.push('fiscal period≈calendar months');
+    }
+    else if (cube === 'daily') {
+      // Fiscal mode: exact 4-5-4 dates for the fiscal months that the selected months stand for.
+      if (fis) c.push(`${P}d IN (SELECT d FROM calendar WHERE fy * 100 + fm BETWEEN ${toFiscal(y0)} AND ${toFiscal(y1)})`);
+      else c.push(`${P}d BETWEEN DATE '${ymToDate(y0)}' AND DATE '${ymToDate(y1, true)}'`);
+    }
     else if (cube === 'mix') { c.push(`${P}yq BETWEEN ${yr0 * 10 + Math.ceil((y0 % 100) / 3)} AND ${yr1 * 10 + Math.ceil((y1 % 100) / 3)}`); if (!periodFull && ((y0 % 100 - 1) % 3 || (y1 % 100) % 3)) ign.push('period≈quarter'); }
     else { // dow, od, dist: yearly grain
       c.push(`${P}yr BETWEEN ${yr0} AND ${yr1}`);
@@ -109,7 +119,14 @@ export function where(cube, opts = {}) {
   }
   // geography
   const col = P + (opts.col || 'pu');
-  if (opts.zoneOverride != null) c.push(`${col} = ${opts.zoneOverride}`);
+  if (opts.zoneOverride != null) {
+    if (cube === 'dist') { c.push(`${P}boro = ${ZONE[opts.zoneOverride]?.boro}`); ign.push('zone→borough'); }
+    else c.push(`${col} = ${opts.zoneOverride}`);
+  }
+  else if (opts.boroOverride != null) {
+    if (cube === 'dist') c.push(`${P}boro = ${opts.boroOverride}`);
+    else c.push(`${col} IN (${ZONES.filter(z => z.boro === opts.boroOverride).map(z => z.id).join(',')})`);
+  }
   else if (opts.geo !== false) {
     if (cube === 'dist') {
       const b = state.zone ? ZONE[state.zone]?.boro : state.boro;
@@ -148,6 +165,44 @@ export function where(cube, opts = {}) {
   return { sql: c.length ? 'WHERE ' + c.join(' AND ') : '', ign };
 }
 
+// ---------- Compare target ----------
+// cmp is 'z<zone>' | 'b<borough>' | 'p<ym0>-<ym1>' (or null). Side B of every compare view.
+export function cmpTarget(c = state.cmp) {
+  if (!c) return null;
+  const m = /^([zbp])(\d+)(?:-(\d+))?$/.exec(c);
+  if (!m) return null;
+  if (m[1] === 'z') return ZONE[+m[2]] ? { kind: 'z', id: +m[2] } : null;
+  if (m[1] === 'b') return BOROS[+m[2]] ? { kind: 'b', id: +m[2] } : null;
+  const a = +m[2], b = +(m[3] || m[2]);
+  return { kind: 'p', y0: Math.min(a, b), y1: Math.max(a, b) };
+}
+/** where() options that turn a query into its side-B version. */
+export function cmpOpts() {
+  const t = cmpTarget();
+  if (!t) return null;
+  if (t.kind === 'z') return { zoneOverride: t.id };
+  if (t.kind === 'b') return { boroOverride: t.id };
+  return { period: [t.y0, t.y1] };
+}
+export const cmpZone = () => { const t = cmpTarget(); return t && t.kind === 'z' ? t.id : null; };
+export function cmpLabel() {
+  const t = cmpTarget();
+  if (!t) return '';
+  if (t.kind === 'z') return ZONE[t.id].zone;
+  if (t.kind === 'b') return BOROS[t.id];
+  return t.y0 === t.y1 ? ymLabel(t.y0) : `${ymLabel(t.y0)} – ${ymLabel(t.y1)}`;
+}
+/** Label for side A: the period when comparing periods, otherwise the geography. */
+export const sideALabel = () => (cmpTarget()?.kind === 'p' ? periodLabel() : geoLabel());
+
+/** Calendar month → the fiscal month it stands for in Fiscal mode (FY starts in February): yyyymm → fy*100+fm. */
+export function toFiscal(ym) {
+  const y = Math.floor(ym / 100), m = ym % 100;
+  return m >= 2 ? y * 100 + (m - 1) : (y - 1) * 100 + 12;
+}
+const FMN = ['Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec', 'Jan'];
+const fisLabel = f => `FY${Math.floor(f / 100)} ${FMN[(f % 100) - 1]}`;
+
 export function addMonths(ym, n) {
   let y = Math.floor(ym / 100), m = ym % 100 - 1 + n;
   y += Math.floor(m / 12); m = ((m % 12) + 12) % 12;
@@ -156,6 +211,11 @@ export function addMonths(ym, n) {
 export const ymLabel = ym => new Date(Date.UTC(Math.floor(ym / 100), ym % 100 - 1, 1)).toLocaleString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' });
 export function periodLabel() {
   if (fullPeriod()) return 'Jan 2017 – Dec 2020';
+  if (state.cal === 'fis') {
+    const a = toFiscal(state.y0), b = toFiscal(state.y1);
+    if (a % 100 === 1 && b === a + 11) return `FY${Math.floor(a / 100)}`;
+    return a === b ? fisLabel(a) : `${fisLabel(a)} – ${fisLabel(b)}`;
+  }
   if (state.y0 === state.y1) return ymLabel(state.y0);
   return `${ymLabel(state.y0)} – ${ymLabel(state.y1)}`;
 }
@@ -195,4 +255,15 @@ export const fmt = {
   min: v => (v == null || isNaN(v)) ? '–' : v.toFixed(1) + ' min',
   mph: v => (v == null || isNaN(v)) ? '–' : v.toFixed(1) + ' mph',
 };
+/** Round to a 'nice' number (1, 1.5, 2, 2.5, 3, 4, 5, 6, 7.5 × 10^k) for legends and breaks. */
+export function nice(x) {
+  if (x == null || !isFinite(x) || x === 0) return x;
+  const sign = Math.sign(x), a = Math.abs(x);
+  const m = Math.pow(10, Math.floor(Math.log10(a)));
+  const f = a / m;
+  const steps = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 7.5, 10];
+  const best = steps.reduce((b, s) => (Math.abs(s - f) < Math.abs(b - f) ? s : b), 1);
+  return sign * +(best * m).toPrecision(3);
+}
+
 export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

@@ -13,8 +13,12 @@ export function seqRamp() {
 }
 export function divRamp() { // red (negative) … neutral … blue (positive)
   const mid = css('--mid');
-  // 9 slots; with 4 steps per arm the outermost (index 0 / 8) is unused by quantile scales.
-  return ['#8a1f1f', '#b52f2f', '#e06060', '#f2b0ad', mid, '#b7d3f6', '#6da7ec', '#2a78d6', '#184f95'];
+  // 9 slots: [unused, 3 red steps far→near, mid, 3 blue steps near→far, unused]. Near-zero steps recede
+  // toward the surface; extremes are the most salient. Dark mode gets its own steps (validated per arm
+  // with validate_palette.js --ordinal), so the extremes get lighter instead of sinking into the surface.
+  return isDark()
+    ? ['#f4a5a1', '#f4a5a1', '#e06060', '#b53a3a', mid, '#2a6fc4', '#6da7ec', '#b7d3f6', '#b7d3f6']
+    : ['#8a1f1f', '#b52f2f', '#e06060', '#f2b0ad', mid, '#b7d3f6', '#6da7ec', '#2a78d6', '#184f95'];
 }
 export const isDark = () => {
   const t = document.documentElement.dataset.theme;
@@ -43,6 +47,7 @@ export function axis(extra = {}) { return { ...base()._axis, ...extra, axisLabel
 
 export function chart(el, option, handlers = {}) {
   if (!el) return null;
+  if (el.classList.contains('as-table')) el.__pending = true;
   let c = echarts.getInstanceByDom(el);
   if (!c) {
     c = echarts.init(el, null, { renderer: 'canvas' });
@@ -55,7 +60,47 @@ export function chart(el, option, handlers = {}) {
   c.setOption({ ...b, ...option, tooltip: { ...b.tooltip, ...(option.tooltip || {}) }, legend: option.legend === false ? { show: false } : { ...b.legend, ...(option.legend || {}) } }, true);
   c.off('click'); c.off('datazoom'); c.off('legendselectchanged');
   for (const [ev, fn] of Object.entries(handlers)) c.on(ev, fn);
+  el.dispatchEvent(new CustomEvent('chart:updated', { bubbles: true }));
   return c;
+}
+
+/**
+ * Turn whatever a chart currently shows into rows for CSV / table view.
+ * Handles category-axis bar/line charts, cartesian heatmaps and calendar heatmaps.
+ * Helper series (names starting with "_") are skipped.
+ */
+export function chartRows(el) {
+  const c = echarts.getInstanceByDom(el);
+  if (!c) return null;
+  const o = c.getOption();
+  const ser = (o.series || []).filter(s => !String(s.name ?? '').startsWith('_'));
+  if (!ser.length) return null;
+  const val = d => (d && typeof d === 'object' && !Array.isArray(d)) ? d.value : d;
+  const num = v => (Array.isArray(v) ? v[v.length - 1] : v);
+  if (ser[0].coordinateSystem === 'calendar') {
+    return { cols: [{ key: 'date', label: 'Date' }, { key: 'v', label: 'Value', num: true }], rows: ser[0].data.map(d => { const v = val(d); return { date: v[0], v: v[1] }; }) };
+  }
+  const xa = (o.xAxis || [])[0], ya = (o.yAxis || [])[0];
+  if (ser[0].type === 'heatmap') {
+    const xs = xa?.data || [], ys = ya?.data || [];
+    const pick = (axisData, i) => (typeof i === 'number' && axisData[i] != null ? axisData[i] : i);
+    const rows = ser[0].data.map(d => { const v = val(d); return { y: pick(ys, v[1]), x: pick(xs, v[0]), v: v[2] }; });
+    return { cols: [{ key: 'y', label: ya?.name || 'Row' }, { key: 'x', label: xa?.name || 'Column' }, { key: 'v', label: 'Value', num: true }], rows };
+  }
+  const cat = xa?.type === 'category' ? xa : ya?.type === 'category' ? ya : null;
+  if (!cat) return null;
+  const cats = cat.data.map(d => (typeof d === 'object' && d ? d.value : d));
+  const cols = [{ key: 'k', label: cat.name || 'Category' }, ...ser.map((s, i) => ({ key: 's' + i, label: s.name || 'Value', num: true }))];
+  const rows = cats.map((k, j) => { const r = { k }; ser.forEach((s, i) => { r['s' + i] = num(val(s.data?.[j])); }); return r; });
+  return { cols, rows };
+}
+export function chartPNG(el, name) {
+  const c = echarts.getInstanceByDom(el);
+  if (!c) return;
+  const a = document.createElement('a');
+  a.href = c.getDataURL({ type: 'png', pixelRatio: 2, backgroundColor: css('--surface') });
+  a.download = name;
+  a.click();
 }
 export function disposeAll() {
   live.forEach(c => { try { c.__ro?.disconnect(); c.dispose(); } catch (e) {} });
@@ -63,6 +108,7 @@ export function disposeAll() {
 }
 export function empty(el, msg = 'No trips match these filters.') {
   if (!el) return;
+  el.dispatchEvent(new CustomEvent('chart:updated', { bubbles: true }));
   const c = echarts.getInstanceByDom(el); if (c) { c.__ro?.disconnect(); live.delete(c); c.dispose(); }
   el.innerHTML = `<div class="empty">${msg}</div>`;
 }

@@ -38,14 +38,22 @@
 
     <div class="mainwrap">
       <header class="topbar">
+        <div class="chipbar">
+          <button class="ghost sm" id="fToggle" type="button" aria-expanded="true" aria-controls="filters">☰ Filters <span id="fCount"></span></button>
+          <div class="chips" id="chips" aria-label="Active filters" role="list"></div>
+          <div class="crumb-actions">
+            <div class="cmp-wrap">
+              <button class="ghost sm" id="cmpBtn" type="button" aria-expanded="false" aria-controls="cmpPop" title="Compare the current view with a zone, a borough or another period">⇆ Compare</button>
+              <div class="pop" id="cmpPop" hidden></div>
+            </div>
+            <button class="ghost sm" id="share" type="button" title="Copy a link to this exact view">🔗 Share</button>
+            <button class="ghost sm" id="clear" type="button">Clear all</button>
+          </div>
+        </div>
         <div class="filters" id="filters" role="group" aria-label="Global filters"></div>
         <div class="crumbs-row">
           <nav class="crumbs" id="crumbs" aria-label="Drill path"></nav>
-          <div class="crumb-actions">
-            <span id="compareChip"></span>
-            <button class="ghost sm" id="share" type="button" title="Copy a link to this exact view">🔗 Share view</button>
-            <button class="ghost sm" id="clear" type="button">Clear all</button>
-          </div>
+          <span id="profBtnWrap"></span>
         </div>
       </header>
       <main id="main" tabindex="-1">
@@ -59,6 +67,7 @@
       <footer class="foot" id="foot"></footer>
     </div>
   </div>
+  <aside class="drawer" id="drawer" aria-label="Zone profile" hidden></aside>
   <div id="tip" class="tip" role="tooltip" hidden></div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>

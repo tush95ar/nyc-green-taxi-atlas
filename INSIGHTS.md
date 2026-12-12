@@ -28,3 +28,9 @@ Computed from 27,372,489 cleaned NYC Green taxi trips (Jan 2017 – Dec 2020). E
 
 9. **Street-hail pickups inside the Yellow Zone and airports are rare but rising.** As a share of street-hail pickups, they went from 1.6% (2017) to 2.8% (2020).
    → [Service Mix & Policy](https://tush95ar.github.io/nyc-green-taxi-atlas/dashboard/#/mix?lens=policy)
+
+10. **COVID cost about 2.5M Green taxi trips in 2020 even after allowing for the decline.** If 2020 had followed the 2017–2019 weekly pattern on its pre-COVID trend (−28.7% a year), it would have had about 4.2M trips, but it had 1.7M. From the week of 16 March onward, 79% of the expected trips never happened.
+   → [2020: expected vs actual](https://tush95ar.github.io/nyc-green-taxi-atlas/dashboard/#/time)
+
+11. **Rain barely moves Green taxi demand, but snow and freezing days do.** Against a typical day (same weekday, same month), rainy days of any intensity sit within about 1% of normal. Days with 1 cm+ of snowfall average 13% fewer trips, and days that stay below 0°C average 8% fewer (2017 – Feb 2020, NOAA Central Park).
+   → [Rain, snow and demand](https://tush95ar.github.io/nyc-green-taxi-atlas/dashboard/#/time?lens=ops)

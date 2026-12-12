@@ -1,6 +1,6 @@
 // Leaflet maps over live CARTO / OpenStreetMap tiles, with the real TLC taxi-zone polygons.
 /* global L, topojson */
-import { ZONE, fmt, esc } from './state.js';
+import { ZONE, fmt, esc, nice } from './state.js';
 import { seqRamp, divRamp, css, isDark } from './charts.js';
 
 export const GEO = { features: [], byId: {}, centroid: {}, boroughs: null, congestion: null };
@@ -84,7 +84,9 @@ export function scale(values, diverging = false) {
     const half = (ramp.length - 1) / 2;
     const abs = v.map(Math.abs).sort((a, b) => a - b);
     const qa = p => abs[Math.min(abs.length - 1, Math.floor(p * abs.length))];
-    const steps = [qa(0.15), qa(0.5), qa(0.85), abs[abs.length - 1]];
+    // Round the cut points so the legend reads 500 / 2K / 10K rather than 653 / 1,796 / 10.3K.
+    const steps = [nice(qa(0.15)), nice(qa(0.5)), nice(qa(0.85)), abs[abs.length - 1]];
+    for (let i = 1; i < 3; i++) if (steps[i] <= steps[i - 1]) steps[i] = steps[i - 1] * 1.5;
     const color = x => {
       if (x == null || !isFinite(x)) return css('--surface-2');
       if (Math.abs(x) <= steps[0]) return ramp[half];
@@ -93,9 +95,16 @@ export function scale(values, diverging = false) {
     };
     return { color, ramp, diverging: true, steps };
   }
-  const ramp = seqRamp();
+  const full = seqRamp();
   const s = [...v].sort((a, b) => a - b);
-  const breaks = ramp.map((_, i) => s[Math.min(s.length - 1, Math.floor((i + 1) / ramp.length * s.length) - 1)]);
+  // Quantile cut points rounded to nice numbers; duplicates collapse, and the ramp is thinned to match.
+  const cuts = [];
+  for (let i = 1; i < full.length; i++) {
+    const c = nice(s[Math.min(s.length - 1, Math.floor(i / full.length * s.length))]);
+    if (c > s[0] && c < s[s.length - 1] && !cuts.includes(c) && (!cuts.length || c > cuts[cuts.length - 1])) cuts.push(c);
+  }
+  const breaks = [...cuts, s[s.length - 1]];
+  const ramp = breaks.length === full.length ? full : breaks.map((_, i) => full[Math.round(i * (full.length - 1) / Math.max(1, breaks.length - 1))]);
   const color = x => {
     if (x == null || !isFinite(x)) return css('--surface-2');
     let i = breaks.findIndex(b => x <= b); if (i < 0) i = ramp.length - 1;
@@ -147,7 +156,7 @@ export function zoneMap(el, opts = {}) {
   const boroughLayer = L.geoJSON(GEO.boroughs, { style: { color: css('--text-2'), weight: 1.6, fill: false, opacity: 0.9 }, interactive: false });
   const congestionLayer = L.geoJSON(GEO.congestion, { style: { color: css('--s8'), weight: 2.2, dashArray: '6 5', fill: true, fillOpacity: 0.04, fillColor: css('--s8') }, interactive: false });
   const airportLayer = L.layerGroup(AIRPORTS.map(a => L.circleMarker([a.lat, a.lon], { radius: 8, color: css('--surface'), weight: 2, fillColor: css('--s7'), fillOpacity: 1 })
-    .bindTooltip(`✈ ${a.name}`, { permanent: true, direction: 'right', offset: [8, 0], className: 'leaflet-tip' })));
+    .bindTooltip(`✈ ${a.name}`, { direction: 'right', offset: [8, 0], className: 'leaflet-tip' })));
   const flowLayer = L.layerGroup();
 
   const L0 = { boroughs: true, airports: true, congestion: false, flows: false, ...(opts.layers || {}) };
@@ -164,7 +173,12 @@ export function zoneMap(el, opts = {}) {
   }, { collapsed: true, position: 'topright' }).addTo(map);
 
   const legend = L.control({ position: 'bottomleft' });
-  legend.onAdd = () => { const d = L.DomUtil.create('div', 'legend'); d.id = el.id + '-legend'; return d; };
+  legend.onAdd = () => {
+    const d = L.DomUtil.create('div', 'legend'); d.id = el.id + '-legend';
+    L.DomEvent.disableClickPropagation(d);
+    d.addEventListener('click', e => { if (e.target.closest('.ttl')) { d.classList.toggle('min'); e.target.closest('.ttl').setAttribute('aria-expanded', !d.classList.contains('min')); } });
+    return d;
+  };
   legend.addTo(map);
 
   function renderLegend() {
@@ -177,9 +191,10 @@ export function zoneMap(el, opts = {}) {
       rows = [[sc.ramp[1], `outflow > ${a(st[2])}`], [sc.ramp[2], `outflow ${a(st[1])}–${a(st[2])}`], [sc.ramp[3], `outflow ${a(st[0])}–${a(st[1])}`], [sc.ramp[4], `balanced (±${a(st[0])})`],
         [sc.ramp[5], `inflow ${a(st[0])}–${a(st[1])}`], [sc.ramp[6], `inflow ${a(st[1])}–${a(st[2])}`], [sc.ramp[7], `inflow > ${a(st[2])}`]];
     } else {
-      rows = sc.ramp.map((c, i) => [c, `${i === 0 ? '≤ ' : ''}${fmtV(sc.breaks[i])}`]);
+      const b = sc.breaks, n = b.length;
+      rows = sc.ramp.map((c, i) => [c, n === 1 ? `up to ${fmtV(b[0])}` : i === 0 ? `under ${fmtV(b[0])}` : i === n - 1 ? `${fmtV(b[n - 2])} and up` : `${fmtV(b[i - 1])} – ${fmtV(b[i])}`]);
     }
-    d.innerHTML = `<div class="ttl">${esc(label)}</div>` + rows.map(([c, l]) => `<div class="row"><span class="sw" style="background:${c}"></span>${l}</div>`).join('') + `<div class="row"><span class="sw" style="background:${css('--surface-2')};opacity:.5"></span>no trips</div>`;
+    d.innerHTML = `<button class="ttl" type="button" aria-expanded="${!d.classList.contains('min')}" title="Show or hide the legend">${esc(label)} <span aria-hidden="true">▾</span></button>` + rows.map(([c, l]) => `<div class="row"><span class="sw" style="background:${c}"></span>${l}</div>`).join('') + `<div class="row"><span class="sw" style="background:${css('--surface-2')};opacity:.5"></span>no trips</div>`;
   }
 
   const api = {
@@ -189,6 +204,7 @@ export function zoneMap(el, opts = {}) {
       sc = scale(domain || Object.values(v), diverging);
       zoneLayer.setStyle(f => styleFor(f.id));
       renderLegend();
+      el.dispatchEvent(new CustomEvent('chart:updated', { bubbles: true }));
     },
     setSelected(id, cmp = null) {
       selected = id; compare = cmp;
@@ -217,7 +233,17 @@ export function zoneMap(el, opts = {}) {
     },
     showFlows(on) { if (on) flowLayer.addTo(map); else flowLayer.remove(); },
     flowsVisible: () => map.hasLayer(flowLayer),
+    pick: (id, ev) => opts.onZone && opts.onZone(id, ev),
+    /** Current values as rows, for CSV export and the table view. */
+    rows() {
+      const rows = Object.entries(values).filter(([id]) => ZONE[id]).map(([id, v]) => ({ id: +id, zone: ZONE[id].zone, borough: ZONE[id].borough, v }));
+      rows.sort((a, b) => b.v - a.v);
+      return { cols: [{ key: 'id', label: 'Zone ID', num: true, fmt: x => x }, { key: 'zone', label: 'Zone' }, { key: 'borough', label: 'Borough' }, { key: 'v', label: label || 'Value', num: true, fmt: x => fmtV(x) }], rows };
+    },
   };
+  el.__map = api;
+  el.setAttribute('role', 'region');
+  el.setAttribute('aria-label', 'Map of NYC taxi zones. Arrow keys pan, plus and minus zoom. Use the Table button above the map for a keyboard-friendly list of every zone.');
   map.on('overlayadd overlayremove', () => opts.onLayers && opts.onLayers());
   const ro = new ResizeObserver(() => map.invalidateSize({ pan: false }));
   ro.observe(el);

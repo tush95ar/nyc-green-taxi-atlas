@@ -1,5 +1,5 @@
 // Page 7 — Data Quality & Methodology
-import { q } from '../db.js';
+import { q, SIZES } from '../db.js';
 import { fmt, esc } from '../state.js';
 import { card, $, table } from '../ui.js';
 import { chart, axis, css, series, barStyle } from '../charts.js';
@@ -12,10 +12,12 @@ const CUBES = [
   ['cube_od', 'year × pickup zone × drop-off zone × payment × trip type', 'Flows, drop-offs, net flow, corridors, matrix'],
   ['cube_mix', 'quarter × pickup zone × payment × trip type × vendor × rate code × store-and-forward × passengers', 'Service mix, rate codes, vendors'],
   ['cube_dist', 'year × borough × payment × trip type × histogram bin', 'Distance / duration / speed / tip distributions'],
+  ['calendar', 'date → fiscal year, quarter, month, week (4-5-4)', 'Fiscal periods, exact fiscal filtering of daily panels'],
+  ['weather', 'date → Central Park precipitation, snowfall, snow depth, high/low temperature (NOAA GHCN-Daily)', 'Rain, snow and temperature vs demand'],
 ];
 
 export default {
-  id: 'quality', title: 'Data Quality & Methodology',
+  id: 'quality', title: 'Data Quality & Methodology', tables: ['cube_main', 'cube_fin', 'cube_dow', 'cube_daily', 'cube_od', 'cube_mix', 'cube_dist', 'calendar', 'weather'],
   async render(root, { META }) {
     const years = Object.keys(META.dq_by_year);
     const rules = META.rules;
@@ -29,10 +31,12 @@ export default {
         ${card({ id: 'qSchema', title: 'Schema differences between years', cls: 'c6', body: '<div id="qSchemaEl"></div>' })}
         ${card({ id: 'qMethod', title: 'Methodology & caveats', cls: 'c6', body: `<div class="prose">
           <p><b>Pipeline.</b> DuckDB reads all four CSVs (~2.8 GB) with fixed column types, then joins the TLC zone lookup and the 4-5-4 calendar. It applies the rules on the left and writes seven pre-aggregated Parquet cubes (~16 MB). The browser loads those cubes into DuckDB-WASM, and every number on this site is a live SQL query over them.</p>
+          <p><b>Loading.</b> Each page fetches only the tables it uses, the first time you open it. The Overview needs about 6 MB; this page loads everything so it can reconcile the totals.</p>
+          <p><b>Weather.</b> Daily NOAA GHCN-Daily observations for Central Park (station USW00094728), built by <span class="mono">pipeline/build_weather.py</span>. Weather effects compare each day with the median trips for the same weekday in the same month, so seasonality and weekly rhythm cancel out.</p>
           <p><b>Cube grain.</b> Each panel uses the smallest cube that has the dimensions it needs. When an active filter is not a column in that cube, the panel shows a <span class="note">not filtered by: …</span> badge, so nothing is silently wrong.</p>
           <p><b>Tips.</b> Cash tips aren't recorded, so tip % = card tips ÷ card fares.</p>
           <p><b>Unknown vendor.</b> About 0.94M rows (late 2019–2020) have no vendor, payment, rate code or trip type. They are kept as "Unknown" because their fares, times and zones are valid.</p>
-          <p><b>Fiscal calendar.</b> The 4-5-4 calendar runs 5 Feb 2017 – 30 Jan 2021. Fiscal views use exact daily dates. The global period filter works in calendar months, and in Fiscal mode a year chip selects Feb → Jan as the closest whole-month match.</p>
+          <p><b>Fiscal calendar.</b> The 4-5-4 calendar runs 5 Feb 2017 – 30 Jan 2021. In Fiscal mode the period filter selects fiscal months (Feb = fiscal month 1). Panels built on daily data filter on the exact 4-5-4 dates; panels built on monthly cubes use the matching calendar months and say so with a badge.</p>
           <p><b>Congestion surcharge.</b> The column first appears in the 2019 file and is treated as $0 for 2017–2018, before the charge existed.</p>
           <p><b>Maps.</b> The polygons are the official TLC taxi zones (the TopoJSON shipped with the data). Basemap tiles stream from Esri / OpenStreetMap. The congestion-zone outline is approximate: Manhattan zones whose centroid is south of 96th St.</p>
         </div>` })}
@@ -78,8 +82,8 @@ export default {
     table($('#qSchemaEl'), [{ key: 'col', label: 'Column' }, ...sy.map(y => ({ key: 'y' + y, label: y })), { key: 'diff', label: 'Differs', fmt: v => v ? '<b style="color:var(--critical)">yes</b>' : '' }], schemaRows, { sort: 'diff' });
 
     // Cubes
-    table($('#qCubesEl'), [{ key: 'name', label: 'Cube', fmt: v => `<span class="mono">${v}</span>` }, { key: 'grain', label: 'Grain', cls: 'desc-cell' }, { key: 'used', label: 'Powers', cls: 'desc-cell' }],
-      CUBES.map(([name, grain, used]) => ({ name, grain, used })), { sort: 'name', dir: 1 });
+    table($('#qCubesEl'), [{ key: 'name', label: 'Table', fmt: v => `<span class="mono">${v}</span>` }, { key: 'kb', label: 'Size', num: true, fmt: v => v == null ? '–' : v >= 1000 ? (v / 1000).toFixed(1) + ' MB' : v.toFixed(0) + ' kB' }, { key: 'grain', label: 'Grain', cls: 'desc-cell' }, { key: 'used', label: 'Powers', cls: 'desc-cell' }],
+      CUBES.map(([name, grain, used]) => ({ name, grain, used, kb: SIZES[name] != null ? SIZES[name] / 1000 : null })), { sort: 'name', dir: 1 });
 
     // Dictionary
     table($('#qDictEl'), [{ key: 'field', label: 'Field', fmt: v => `<span class="mono">${esc(v)}</span>` }, { key: 'description', label: 'Description', cls: 'desc-cell' }], META.dictionary, { sort: 'field', dir: 1, search: true });
